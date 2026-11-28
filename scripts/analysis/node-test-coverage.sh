@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-npm ci
+if [[ "${RETAIL_NPM_ALREADY_INSTALLED:-false}" != true ]]; then
+  npm ci
+fi
 VITEST_VERSION="$(node -p "require('./node_modules/vitest/package.json').version")"
 CURRENT_TEMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 COVERAGE_PREFIX="${CURRENT_TEMP%/}/vitest-coverage-provider"

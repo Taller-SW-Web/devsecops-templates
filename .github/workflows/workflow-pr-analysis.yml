@@ -89,6 +89,9 @@ jobs:
     name: Política CI/CD y selección de controles
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
     outputs:
       policy_profile: ${{ steps.policy.outputs.policy_profile }}
       run_build_test: ${{ steps.policy.outputs.run_build_test }}
@@ -124,12 +127,24 @@ jobs:
         with:
           technology: ${{ inputs.technology }}
           language: ${{ inputs.language }}
+      - name: Publicar plan de validación del PR
+        if: github.event_name == 'pull_request' && steps.policy.outcome == 'success'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: plan
+          policy_outputs: ${{ toJSON(steps.policy.outputs) }}
+          component_name: ${{ inputs.component_name }}
+          technology: ${{ inputs.technology }}
   build_test:
     name: Compilación, pruebas unitarias y cobertura
     needs: policy
     if: needs.policy.outputs.run_build_test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,16 +168,26 @@ jobs:
           node-version: '22.22.2'
           cache: npm
       - name: Build and Coverage (Maven)
+        id: maven
         if: inputs.technology == 'maven'
         run: bash .devsecops-templates/scripts/analysis/maven-test-coverage.sh
-      - name: Build and Coverage (Node)
+      - name: Instalar dependencias con npm ci
+        id: install_node
         if: inputs.technology == 'node'
-        run: |
-          bash .devsecops-templates/scripts/analysis/node-test-coverage.sh
-          npm run build
+        run: npm ci
+      - name: Ejecutar Vitest y preparar cobertura
+        id: unit_node
+        if: inputs.technology == 'node'
+        env:
+          RETAIL_NPM_ALREADY_INSTALLED: 'true'
+        run: bash .devsecops-templates/scripts/analysis/node-test-coverage.sh
+      - name: Compilar el frontend con npm run build
+        id: build_node
+        if: inputs.technology == 'node'
+        run: npm run build
       - name: Resumir resultados reales de unit
         if: always()
-        run: python3 .devsecops-templates/scripts/qa/summarize-tests.py --category unit
+        run: python3 .devsecops-templates/scripts/qa/summarize-tests.py --category unit --evidence-file "$RUNNER_TEMP/retail-pr-tests.json"
       - name: Publish Build, JAR/Dist and Coverage Artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -179,6 +204,16 @@ jobs:
             reports/
           if-no-files-found: error
           retention-days: 14
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: build_test
+          phases: >-
+            {"maven": "${{ steps.maven.outcome }}", "install": "${{ steps.install_node.outcome }}", "unit": "${{ steps.unit_node.outcome }}", "build": "${{ steps.build_node.outcome }}"}
   sonar_analysis:
     name: Calidad del código — SonarCloud
     needs: [policy, build_test]
@@ -186,6 +221,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
       outcome: ${{ steps.outcome.outputs.value }}
     steps:
       - uses: actions/checkout@v4
@@ -235,6 +272,7 @@ jobs:
           name: build-coverage-${{ github.run_attempt }}
           path: .
       - name: Analizar Java con scanner Maven
+        id: scanner_java
         if: inputs.technology == 'maven'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -243,6 +281,7 @@ jobs:
           SONAR_ORGANIZATION_ARGUMENT: ${{ steps.project.outputs.organization_argument }}
         run: bash .devsecops-templates/scripts/analysis/maven-sonar.sh
       - name: SonarQube JavaScript and TypeScript Analysis
+        id: scanner_node
         if: inputs.technology == 'node'
         uses: SonarSource/sonarqube-scan-action@v6
         env:
@@ -274,6 +313,16 @@ jobs:
             ### SonarQube scan
             Execution: **${{ job.status }}**. Quality Gate is evaluated separately.
         run: bash .devsecops-templates/scripts/analysis/record-analysis-outcome.sh
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: sonar_analysis
+          phases: >-
+            {"scanner": "${{ steps.scanner_java.outcome == 'success' && 'success' || steps.scanner_node.outcome }}"}
   sonar_gate:
     name: Quality Gate y métricas — SonarCloud
     needs: [policy, build_test, sonar_analysis]
@@ -281,6 +330,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
       outcome: ${{ steps.outcome.outputs.value }}
       gate: ${{ steps.gate.outputs.gate }}
     steps:
@@ -317,6 +368,14 @@ jobs:
           SUMMARY_TEXT: |-
             Quality Gate execution: **${{ job.status }}**. If no metrics were produced, inspect the API/configuration error in this job.
         run: bash .devsecops-templates/scripts/analysis/record-analysis-outcome.sh
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: sonar_gate
   ghas_sast:
     name: Seguridad estática — CodeQL (${{ inputs.language }})
     needs: [policy, build_test]
@@ -328,6 +387,8 @@ jobs:
       actions: read
       security-events: write
     outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
       outcome: ${{ steps.outcome.outputs.value }}
       high: ${{ steps.gate.outputs.high }}
       critical: ${{ steps.gate.outputs.critical }}
@@ -386,6 +447,14 @@ jobs:
           SUMMARY_TEXT: |-
             GHAS SAST execution: **${{ job.status }}**. SARIF, when generated, is attached to this run.
         run: bash .devsecops-templates/scripts/analysis/record-analysis-outcome.sh
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: ghas_sast
   ghas_sca:
     name: Revisión de dependencias del PR
     needs: [policy, build_test]
@@ -393,6 +462,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
       outcome: ${{ steps.outcome.outputs.value }}
       vulnerabilities: ${{ steps.export.outputs.vulnerabilities }}
     steps:
@@ -459,12 +530,23 @@ jobs:
         env:
           RAW_STATUS: ${{ job.status }}
         run: bash .devsecops-templates/scripts/analysis/record-job-outcome.sh
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: ghas_sca
   supply_chain:
     name: Dependencias y secretos — Trivy / Gitleaks
     needs: policy
     if: needs.policy.outputs.run_full_sca == 'true' || needs.policy.outputs.run_secret_scan == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -648,13 +730,42 @@ jobs:
           path: reports/security/
           if-no-files-found: error
           retention-days: 14
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: supply_chain
   status:
     name: Security Policy Result
-    needs: [pr-gate, build_test, sonar_analysis, sonar_gate, ghas_sast, ghas_sca, supply_chain]
+    needs:
+      - policy
+      - pr-gate
+      - build_test
+      - sonar_analysis
+      - sonar_gate
+      - ghas_sast
+      - ghas_sca
+      - supply_chain
+      - integration
+      - performance
+      - dast
+      - e2e
+      - comment_build_test
+      - comment_sonar_analysis
+      - comment_sonar_gate
+      - comment_ghas_sast
+      - comment_ghas_sca
+      - comment_supply_chain
+      - comment_integration
+      - comment_performance
+      - comment_dast
+      - comment_e2e
     if: always()
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       pull-requests: write
     steps:
       - name: Comprobar el control integral obligatorio
@@ -670,6 +781,7 @@ jobs:
           echo '::notice::Control integral aprobado.'
       - name: Publicar resumen de seguridad y actualizar comentario del PR
         if: always()
+        continue-on-error: true
         uses: Taller-SW-Web/github-actions/security-report@main
         with:
           mode: pull-request
@@ -677,8 +789,11 @@ jobs:
           technology: ${{ inputs.technology }}
           language: ${{ inputs.language }}
           sonar_host_url: ${{ inputs.sonar_host_url }}
+          required_checks: ${{ needs.policy.outputs.required_checks_json }}
+          profile: ${{ needs.policy.outputs.policy_profile }}
       - name: Publish Consolidated Report
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: pr-security-report-${{ github.run_attempt }}
@@ -702,6 +817,9 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U ci_integration"
           --health-interval 5s --health-timeout 5s --health-retries 12
+    outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -735,7 +853,7 @@ jobs:
         run: bash "$INTEGRATION_SCRIPT"
       - name: Resumir resultados reales de integration
         if: always()
-        run: python3 .devsecops-templates/scripts/qa/summarize-tests.py --category integration
+        run: python3 .devsecops-templates/scripts/qa/summarize-tests.py --category integration --evidence-file "$RUNNER_TEMP/retail-pr-tests.json"
       - name: Publicar reportes de integración como artefacto
         if: always()
         uses: actions/upload-artifact@v4
@@ -744,6 +862,14 @@ jobs:
           path: ${{ inputs.integration_report_paths }}
           if-no-files-found: error
           retention-days: ${{ inputs.report_retention_days }}
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: integration
   performance:
     name: 'PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)'
     needs: [policy, build_test]
@@ -755,6 +881,9 @@ jobs:
       APP_JAR_PATTERN: ${{ inputs.app_jar_pattern }}
       APP_HEALTH_PATH: ${{ inputs.app_health_path }}
       APP_BOOT_ARGS: ${{ inputs.app_boot_args }}
+    outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -808,6 +937,14 @@ jobs:
           else
             echo 'Performance measurement did not complete.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: performance
   dast:
     name: Seguridad dinámica — OWASP ZAP
     needs: [policy, build_test]
@@ -820,6 +957,9 @@ jobs:
       APP_JAR_PATTERN: ${{ inputs.app_jar_pattern }}
       APP_HEALTH_PATH: ${{ inputs.app_health_path }}
       APP_BOOT_ARGS: ${{ inputs.app_boot_args }}
+    outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -936,12 +1076,24 @@ jobs:
       - name: Stop Ephemeral Instance
         if: always()
         run: bash .devsecops-templates/scripts/qa/stop-app.sh
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: dast
+          rules_file: ${{ inputs.dast_rules_file }}
   e2e:
     name: Pruebas E2E — Playwright
     needs: [policy, build_test]
     if: needs.policy.outputs.run_e2e == 'true' && needs.build_test.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
+      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -996,6 +1148,14 @@ jobs:
           path: reports/e2e/
           if-no-files-found: error
           retention-days: ${{ inputs.report_retention_days }}
+      - name: Preparar evidencia del comentario
+        id: comment_evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: collect-job
+          control_id: e2e
   pr-gate:
     name: pr-gate
     needs: [policy, build_test, sonar_analysis, sonar_gate, ghas_sast, ghas_sca, supply_chain, integration, performance, dast, e2e]
@@ -1023,3 +1183,133 @@ jobs:
           path: gate-result.json
           if-no-files-found: error
           retention-days: ${{ inputs.report_retention_days }}
+  comment_build_test:
+    name: Comentario del control · Compilación, pruebas unitarias y cobertura
+    needs: build_test
+    if: always() && github.event_name == 'pull_request' && needs.build_test.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: build_test
+      job_name: 'Compilación, pruebas unitarias y cobertura'
+      result: ${{ toJSON(needs.build_test) }}
+      technology: ${{ inputs.technology }}
+  comment_sonar_analysis:
+    name: Comentario del control · Calidad del código — SonarCloud
+    needs: sonar_analysis
+    if: always() && github.event_name == 'pull_request' && needs.sonar_analysis.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: sonar_analysis
+      job_name: 'Calidad del código — SonarCloud'
+      result: ${{ toJSON(needs.sonar_analysis) }}
+      technology: ${{ inputs.technology }}
+  comment_sonar_gate:
+    name: Comentario del control · Quality Gate y métricas — SonarCloud
+    needs: sonar_gate
+    if: always() && github.event_name == 'pull_request' && needs.sonar_gate.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: sonar_gate
+      job_name: 'Quality Gate y métricas — SonarCloud'
+      result: ${{ toJSON(needs.sonar_gate) }}
+      technology: ${{ inputs.technology }}
+  comment_ghas_sast:
+    name: Comentario del control · Seguridad estática — CodeQL (${{ inputs.language }})
+    needs: ghas_sast
+    if: always() && github.event_name == 'pull_request' && needs.ghas_sast.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: ghas_sast
+      job_name: 'Seguridad estática — CodeQL (${{ inputs.language }})'
+      result: ${{ toJSON(needs.ghas_sast) }}
+      technology: ${{ inputs.technology }}
+  comment_ghas_sca:
+    name: Comentario del control · Revisión de dependencias del PR
+    needs: ghas_sca
+    if: always() && github.event_name == 'pull_request' && needs.ghas_sca.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: ghas_sca
+      job_name: 'Revisión de dependencias del PR'
+      result: ${{ toJSON(needs.ghas_sca) }}
+      technology: ${{ inputs.technology }}
+  comment_supply_chain:
+    name: Comentario del control · Dependencias y secretos — Trivy / Gitleaks
+    needs: supply_chain
+    if: always() && github.event_name == 'pull_request' && needs.supply_chain.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: supply_chain
+      job_name: 'Dependencias y secretos — Trivy / Gitleaks'
+      result: ${{ toJSON(needs.supply_chain) }}
+      technology: ${{ inputs.technology }}
+  comment_integration:
+    name: Comentario del control · Integración — H2 y PostgreSQL
+    needs: integration
+    if: always() && github.event_name == 'pull_request' && needs.integration.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: integration
+      job_name: 'Integración — H2 y PostgreSQL'
+      result: ${{ toJSON(needs.integration) }}
+      technology: ${{ inputs.technology }}
+  comment_performance:
+    name: Comentario del control · PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)
+    needs: performance
+    if: always() && github.event_name == 'pull_request' && needs.performance.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: performance
+      job_name: 'PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)'
+      result: ${{ toJSON(needs.performance) }}
+      technology: ${{ inputs.technology }}
+  comment_dast:
+    name: Comentario del control · Seguridad dinámica — OWASP ZAP
+    needs: dast
+    if: always() && github.event_name == 'pull_request' && needs.dast.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: dast
+      job_name: 'Seguridad dinámica — OWASP ZAP'
+      result: ${{ toJSON(needs.dast) }}
+      technology: ${{ inputs.technology }}
+  comment_e2e:
+    name: Comentario del control · Pruebas E2E — Playwright
+    needs: e2e
+    if: always() && github.event_name == 'pull_request' && needs.e2e.result != 'skipped'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/workflow-pr-job-comment.yml
+    with:
+      control_id: e2e
+      job_name: 'Pruebas E2E — Playwright'
+      result: ${{ toJSON(needs.e2e) }}
+      technology: ${{ inputs.technology }}

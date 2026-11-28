@@ -1,0 +1,52 @@
+name: Comentario de un control del PR
+
+on:
+  workflow_call:
+    inputs:
+      control_id:
+        type: string
+        required: true
+      job_name:
+        type: string
+        required: true
+      result:
+        type: string
+        required: true
+      technology:
+        type: string
+        required: true
+    outputs:
+      job_id:
+        description: Verified Actions job ID
+        value: ${{ jobs.publish.outputs.job_id }}
+      attempt:
+        description: Attempt of the job behind job_id
+        value: ${{ jobs.publish.outputs.attempt }}
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  publish:
+    name: Publicar resultado del control
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      job_id: ${{ steps.comment.outputs.job_id }}
+      attempt: ${{ steps.comment.outputs.attempt }}
+    concurrency:
+      group: retail-pr-job-comment-${{ github.event.pull_request.number }}-${{ inputs.control_id }}
+      cancel-in-progress: false
+    steps:
+      - name: Actualizar comentario del control en el PR
+        id: comment
+        continue-on-error: true
+        uses: Taller-SW-Web/github-actions/security-report@main
+        with:
+          mode: comment-job
+          control_id: ${{ inputs.control_id }}
+          job_name: ${{ inputs.job_name }}
+          results: ${{ inputs.result }}
+          technology: ${{ inputs.technology }}
