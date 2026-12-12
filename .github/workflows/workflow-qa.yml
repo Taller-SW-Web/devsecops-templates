@@ -1,0 +1,228 @@
+# QA manual: integración y performance bajo demanda sobre un entorno efímero en loopback.
+# No se dispara por PR ni por push: solo mediante workflow_dispatch del repositorio consumidor.
+name: QA Manual — Integración y Performance
+on:
+  workflow_call:
+    inputs:
+      component_name:
+        required: true
+        type: string
+      technology:
+        description: maven or node
+        required: true
+        type: string
+      language:
+        description: java for Maven; javascript or typescript for Node
+        required: true
+        type: string
+      report_retention_days:
+        description: Retención de la evidencia de QA
+        type: number
+        default: 14
+      app_jar_pattern:
+        description: Maven - patrón del JAR en target/
+        type: string
+        default: '*.jar'
+      app_health_path:
+        description: Maven - endpoint de salud de la instancia local
+        type: string
+        default: /actuator/health
+      app_boot_args:
+        description: Maven - argumentos extra para la instancia local
+        type: string
+        default: ''
+      integration_script:
+        description: Maven - script del repositorio que ejecuta la integración
+        type: string
+        default: ''
+      integration_postgres_db:
+        description: Maven - base de datos del PostgreSQL 16 efímero
+        type: string
+        default: integration
+      integration_report_paths:
+        description: Maven - rutas de reportes subidas como integration-reports-<attempt>
+        type: string
+        default: target/integration-reports/
+      performance_script:
+        description: Maven - script Node que ejecuta la carga y escribe target/performance
+        type: string
+        default: ''
+      performance_seconds:
+        description: Duración por etapa en segundos
+        type: string
+        default: '60'
+      performance_users:
+        description: Etapas de usuarios virtuales separadas por coma
+        type: string
+        default: '1,5,10'
+      performance_max_rpm:
+        description: Límite global de peticiones por minuto
+        type: string
+        default: '120'
+      performance_environment:
+        description: Descripción del entorno declarado en el informe
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Compilación y empaquetado (QA manual)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Obtener scripts centrales de CI/CD
+        uses: actions/checkout@v4
+        with:
+          repository: Taller-SW-Web/devsecops-templates
+          ref: main
+          path: .devsecops-templates
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: inputs.technology == 'maven'
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Compilar y empaquetar (Maven verify)
+        if: inputs.technology == 'maven'
+        run: bash .devsecops-templates/scripts/ci/maven-verify.sh
+      - name: Publicar el JAR para los escenarios de performance
+        if: inputs.technology == 'maven'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-build-${{ github.run_attempt }}
+          path: target/*.jar
+          if-no-files-found: error
+          retention-days: ${{ inputs.report_retention_days }}
+  integration:
+    name: Integración — H2 y PostgreSQL
+    needs: build
+    if: inputs.technology == 'maven'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ${{ inputs.integration_postgres_db }}
+          POSTGRES_USER: ci_integration
+          POSTGRES_PASSWORD: solo-ci-efimero
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_integration"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Obtener scripts centrales de CI/CD
+        uses: actions/checkout@v4
+        with:
+          repository: Taller-SW-Web/devsecops-templates
+          ref: main
+          path: .devsecops-templates
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - name: Validar la ruta del script de integración
+        env:
+          QA_LABEL: integration_script
+          QA_PATH: ${{ inputs.integration_script }}
+        run: bash .devsecops-templates/scripts/qa/validate-qa-path.sh
+      - name: Ejecutar integración con H2 y PostgreSQL efímero
+        env:
+          INTEGRATION_SCRIPT: ${{ inputs.integration_script }}
+          CI_POSTGRES_URL: jdbc:postgresql://localhost:5432/${{ inputs.integration_postgres_db }}
+          CI_POSTGRES_USER: ci_integration
+          CI_POSTGRES_PASSWORD: solo-ci-efimero
+        run: bash "$INTEGRATION_SCRIPT"
+      - name: Resumir resultados reales de integration
+        if: always()
+        run: python3 .devsecops-templates/scripts/qa/summarize-tests.py --category integration --evidence-file "$RUNNER_TEMP/retail-pr-tests.json"
+      - name: Publicar reportes de integración como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-reports-${{ github.run_attempt }}
+          path: ${{ inputs.integration_report_paths }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.report_retention_days }}
+  performance:
+    name: 'PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)'
+    needs: build
+    if: inputs.technology == 'maven'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OUT_DIR: target/performance
+      APP_JAR_PATTERN: ${{ inputs.app_jar_pattern }}
+      APP_HEALTH_PATH: ${{ inputs.app_health_path }}
+      APP_BOOT_ARGS: ${{ inputs.app_boot_args }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Obtener scripts centrales de CI/CD
+        uses: actions/checkout@v4
+        with:
+          repository: Taller-SW-Web/devsecops-templates
+          ref: main
+          path: .devsecops-templates
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - name: 'PERFORMANCE | Validar el script de carga del repositorio'
+        env:
+          QA_LABEL: performance_script
+          QA_PATH: ${{ inputs.performance_script }}
+        run: bash .devsecops-templates/scripts/qa/validate-qa-path.sh
+      - name: 'PERFORMANCE | Descargar el JAR ya probado (sin recompilar)'
+        uses: actions/download-artifact@v4
+        with:
+          name: qa-build-${{ github.run_attempt }}
+          path: target
+      - name: 'PERFORMANCE | Iniciar backend efímero local con H2/mocks'
+        run: bash .devsecops-templates/scripts/qa/boot-app.sh
+      - name: 'PERFORMANCE | Ejecutar escenarios y calcular percentiles/throughput'
+        env:
+          PERFORMANCE_SCRIPT: ${{ inputs.performance_script }}
+          PERF_SECONDS: ${{ inputs.performance_seconds }}
+          PERF_USERS: ${{ inputs.performance_users }}
+          PERF_MAX_RPM: ${{ inputs.performance_max_rpm }}
+          PERF_ENVIRONMENT: ${{ inputs.performance_environment }}
+        run: node "$PERFORMANCE_SCRIPT"
+      - name: 'PERFORMANCE | Detener backend efímero (limpieza garantizada)'
+        if: always()
+        run: bash .devsecops-templates/scripts/qa/stop-app.sh
+      - name: 'PERFORMANCE | Publicar JSON, informe y logs como evidencia'
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-${{ github.run_attempt }}
+          path: target/performance/
+          if-no-files-found: error
+          retention-days: ${{ inputs.report_retention_days }}
+      - name: 'PERFORMANCE | Mostrar resultado explicado en el resumen del run'
+        if: always()
+        run: |
+          if test -f target/performance/informe.md; then
+            tee -a "$GITHUB_STEP_SUMMARY" < target/performance/informe.md
+          else
+            echo 'La medición de performance no completó.' >> "$GITHUB_STEP_SUMMARY"
+          fi
