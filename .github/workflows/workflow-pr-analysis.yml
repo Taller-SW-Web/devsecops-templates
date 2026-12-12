@@ -69,6 +69,31 @@ on:
 permissions:
   contents: read
 jobs:
+  semver:
+    name: Resolver versión SemVer sin colisiones
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Obtener scripts centrales de CI/CD
+        uses: actions/checkout@v4
+        with:
+          repository: Taller-SW-Web/devsecops-templates
+          ref: main
+          path: .devsecops-templates
+          persist-credentials: false
+      - name: Validar versión SemVer y etiquetas existentes
+        run: |
+          set -euo pipefail
+          python3 -B .devsecops-templates/scripts/release/resolve_version.py \
+            --version-file VERSION \
+            --repo-dir . \
+            --check-tags
   policy:
     name: Política CI/CD y selección de controles
     runs-on: ubuntu-latest
@@ -990,7 +1015,7 @@ jobs:
           control_id: e2e
   pr-gate:
     name: pr-gate
-    needs: [policy, build_test, sonar_analysis, sonar_gate, ghas_sast, ghas_sca, supply_chain, dast, e2e]
+    needs: [semver, policy, build_test, sonar_analysis, sonar_gate, ghas_sast, ghas_sca, supply_chain, dast, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -999,6 +1024,15 @@ jobs:
     outputs:
       decision: ${{ steps.gate.outputs.decision }}
     steps:
+      - name: Confirmar resolución SemVer
+        env:
+          SEMVER_RESULT: ${{ needs.semver.result }}
+        run: |
+          set -euo pipefail
+          if [ "$SEMVER_RESULT" != success ]; then
+            echo "::error::La resolución SemVer no aprobó la validación del PR."
+            exit 1
+          fi
       - name: Evaluar todos los controles obligatorios del perfil
         id: gate
         uses: Taller-SW-Web/github-actions/security-report@main
