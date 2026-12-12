@@ -21,11 +21,11 @@ on:
         required: true
         type: string
       report_retention_days:
-        description: Retention for QA evidence (integration, performance, DAST, E2E)
+        description: Retention for QA evidence (DAST, E2E)
         type: number
         default: 14
       app_jar_pattern:
-        description: Maven - JAR produced by build_test used by performance and DAST
+        description: Maven - JAR produced by build_test used by DAST
         type: string
         default: '*.jar'
       app_health_path:
@@ -34,22 +34,6 @@ on:
         default: /actuator/health
       app_boot_args:
         description: Maven - extra arguments for the ephemeral local instance (space/newline separated)
-        type: string
-        default: ''
-      integration_script:
-        description: Maven - caller script that runs integration tests (required when policy enables integration)
-        type: string
-        default: ''
-      integration_postgres_db:
-        description: Maven - database name of the ephemeral PostgreSQL 16 service
-        type: string
-        default: integration
-      integration_report_paths:
-        description: Maven - report paths uploaded as integration-reports-<attempt>
-        type: string
-        default: target/integration-reports/
-      performance_script:
-        description: Maven - caller Node script that runs the load smoke and writes target/performance
         type: string
         default: ''
       dast_token_script:
@@ -101,8 +85,6 @@ jobs:
       run_dependency_review: ${{ steps.policy.outputs.run_dependency_review }}
       run_full_sca: ${{ steps.policy.outputs.run_full_sca }}
       run_secret_scan: ${{ steps.policy.outputs.run_secret_scan }}
-      run_integration: ${{ steps.policy.outputs.run_integration }}
-      run_performance: ${{ steps.policy.outputs.run_performance }}
       run_dast: ${{ steps.policy.outputs.run_dast }}
       run_e2e: ${{ steps.policy.outputs.run_e2e }}
       codeql_language: ${{ steps.policy.outputs.codeql_language }}
@@ -749,8 +731,6 @@ jobs:
       - ghas_sast
       - ghas_sca
       - supply_chain
-      - integration
-      - performance
       - dast
       - e2e
       - comment_build_test
@@ -759,8 +739,6 @@ jobs:
       - comment_ghas_sast
       - comment_ghas_sca
       - comment_supply_chain
-      - comment_integration
-      - comment_performance
       - comment_dast
       - comment_e2e
     if: always()
@@ -799,152 +777,6 @@ jobs:
           name: pr-security-report-${{ github.run_attempt }}
           path: pr-security-report.md
           retention-days: 14
-  integration:
-    name: Integración — H2 y PostgreSQL
-    needs: [policy, build_test]
-    if: needs.policy.outputs.run_integration == 'true' && needs.build_test.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: ${{ inputs.integration_postgres_db }}
-          POSTGRES_USER: ci_integration
-          POSTGRES_PASSWORD: solo-ci-efimero  # NOSONAR — contraseña efímera de BD de CI, no productiva
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ci_integration"
-          --health-interval 5s --health-timeout 5s --health-retries 12
-    outputs:
-      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
-      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Obtener scripts centrales de CI/CD
-        uses: actions/checkout@v4
-        with:
-          repository: Taller-SW-Web/devsecops-templates
-          ref: main
-          path: .devsecops-templates
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.22.2'
-      - name: Validate Integration Script Path
-        env:
-          QA_LABEL: integration_script
-          QA_PATH: ${{ inputs.integration_script }}
-        run: bash .devsecops-templates/scripts/qa/validate-qa-path.sh
-      - name: Ejecutar integración con H2 y PostgreSQL efímero
-        env:
-          INTEGRATION_SCRIPT: ${{ inputs.integration_script }}
-          CI_POSTGRES_URL: jdbc:postgresql://localhost:5432/${{ inputs.integration_postgres_db }}
-          CI_POSTGRES_USER: ci_integration
-          CI_POSTGRES_PASSWORD: solo-ci-efimero  # NOSONAR — contraseña efímera de BD de CI, no productiva
-        run: bash "$INTEGRATION_SCRIPT"
-      - name: Resumir resultados reales de integration
-        if: always()
-        run: python3 .devsecops-templates/scripts/qa/summarize-tests.py --category integration --evidence-file "$RUNNER_TEMP/retail-pr-tests.json"
-      - name: Publicar reportes de integración como artefacto
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: integration-reports-${{ github.run_attempt }}
-          path: ${{ inputs.integration_report_paths }}
-          if-no-files-found: error
-          retention-days: ${{ inputs.report_retention_days }}
-      - name: Preparar evidencia del comentario
-        id: comment_evidence
-        if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
-        uses: Taller-SW-Web/github-actions/security-report@main
-        with:
-          mode: collect-job
-          control_id: integration
-  performance:
-    name: 'PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)'
-    needs: [policy, build_test]
-    if: needs.policy.outputs.run_performance == 'true' && needs.build_test.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      OUT_DIR: target/performance
-      APP_JAR_PATTERN: ${{ inputs.app_jar_pattern }}
-      APP_HEALTH_PATH: ${{ inputs.app_health_path }}
-      APP_BOOT_ARGS: ${{ inputs.app_boot_args }}
-    outputs:
-      job_evidence: ${{ steps.comment_evidence.outputs.job_evidence }}
-      source_attempt: ${{ steps.comment_evidence.outputs.source_attempt }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Obtener scripts centrales de CI/CD
-        uses: actions/checkout@v4
-        with:
-          repository: Taller-SW-Web/devsecops-templates
-          ref: main
-          path: .devsecops-templates
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.22.2'
-      - name: 'PERFORMANCE | Validar el script de carga del repositorio'
-        env:
-          QA_LABEL: performance_script
-          QA_PATH: ${{ inputs.performance_script }}
-        run: bash .devsecops-templates/scripts/qa/validate-qa-path.sh
-      - name: 'PERFORMANCE | Descargar el JAR ya probado (sin recompilar)'
-        uses: actions/download-artifact@v4
-        with:
-          name: build-coverage-${{ github.run_attempt }}
-          path: .
-      - name: 'PERFORMANCE | Iniciar backend efímero local con H2/mocks'
-        run: bash .devsecops-templates/scripts/qa/boot-app.sh
-      - name: 'PERFORMANCE | Ejecutar escenarios y calcular percentiles/throughput'
-        env:
-          PERFORMANCE_SCRIPT: ${{ inputs.performance_script }}
-        run: node "$PERFORMANCE_SCRIPT"
-      - name: 'PERFORMANCE | Detener backend efímero (limpieza garantizada)'
-        if: always()
-        run: bash .devsecops-templates/scripts/qa/stop-app.sh
-      - name: 'PERFORMANCE | Publicar JSON, informe y logs como evidencia'
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: performance-${{ github.run_attempt }}
-          path: target/performance/
-          if-no-files-found: error
-          retention-days: ${{ inputs.report_retention_days }}
-      - name: 'PERFORMANCE | Mostrar resultado explicado en el resumen del run'
-        if: always()
-        run: |
-          if test -f target/performance/informe.md; then
-            tee -a "$GITHUB_STEP_SUMMARY" < target/performance/informe.md
-          else
-            echo 'Performance measurement did not complete.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preparar evidencia del comentario
-        id: comment_evidence
-        if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
-        uses: Taller-SW-Web/github-actions/security-report@main
-        with:
-          mode: collect-job
-          control_id: performance
   dast:
     name: Seguridad dinámica — OWASP ZAP
     needs: [policy, build_test]
@@ -1158,7 +990,7 @@ jobs:
           control_id: e2e
   pr-gate:
     name: pr-gate
-    needs: [policy, build_test, sonar_analysis, sonar_gate, ghas_sast, ghas_sca, supply_chain, integration, performance, dast, e2e]
+    needs: [policy, build_test, sonar_analysis, sonar_gate, ghas_sast, ghas_sca, supply_chain, dast, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1260,32 +1092,6 @@ jobs:
       control_id: supply_chain
       job_name: 'Dependencias y secretos — Trivy / Gitleaks'
       result: ${{ toJSON(needs.supply_chain) }}
-      technology: ${{ inputs.technology }}
-  comment_integration:
-    name: Comentario del control · Integración — H2 y PostgreSQL
-    needs: integration
-    if: always() && github.event_name == 'pull_request' && needs.integration.result != 'skipped'
-    permissions:
-      actions: read
-      pull-requests: write
-    uses: ./.github/workflows/workflow-pr-job-comment.yml
-    with:
-      control_id: integration
-      job_name: 'Integración — H2 y PostgreSQL'
-      result: ${{ toJSON(needs.integration) }}
-      technology: ${{ inputs.technology }}
-  comment_performance:
-    name: Comentario del control · PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)
-    needs: performance
-    if: always() && github.event_name == 'pull_request' && needs.performance.result != 'skipped'
-    permissions:
-      actions: read
-      pull-requests: write
-    uses: ./.github/workflows/workflow-pr-job-comment.yml
-    with:
-      control_id: performance
-      job_name: 'PERFORMANCE | Carga POS (RPM, p95/p99, RPS y errores)'
-      result: ${{ toJSON(needs.performance) }}
       technology: ${{ inputs.technology }}
   comment_dast:
     name: Comentario del control · Seguridad dinámica — OWASP ZAP

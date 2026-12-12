@@ -75,9 +75,6 @@ def collect(
     add_report('sca', 'security/sca', ('trivy-sca.json', 'npm-audit.json', 'dependency-review.json'), 'supply_chain')
     add_report('secrets', 'security/secrets', ('supply-chain-*/summary.json',), 'supply_chain')
     if technology == 'maven':
-        add_report('integration', 'tests/integration', ('integration-reports/*.xml',), 'integration')
-        add_report('integration', 'tests/integration', ('postgres-reports/*.xml',), 'integration')
-        add_report('performance', 'tests/performance', ('performance-*/*.json', 'performance-*/*.md', 'target/performance/*.json'), 'performance')
         add_report('dast', 'security/dast', ('dast-zap-*/*.json', 'dast-zap-*/*.md'), 'dast')
     else:
         add_report('e2e', 'tests/e2e', ('e2e-pos-*/*.json', 'e2e-pos-*/*.xml', 'e2e-pos-*/*.md'), 'e2e')
@@ -154,7 +151,8 @@ def collect(
         'deployment': go_no_go['deployment'],
         'reports': reports,
         'technology': technology,
-        'not_applicable': ['integration', 'performance', 'dast'] if technology == 'node' else ['e2e'],
+        'not_applicable': ['integration', 'performance', 'dast'] if technology == 'node'
+            else ['integration', 'performance', 'e2e'],
     }
     return manifest
 

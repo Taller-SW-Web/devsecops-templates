@@ -29,9 +29,9 @@ def assemble(manifest, root, destination):
             or deploy.get('smoke') != 'success' or not deploy.get('id')
             or deploy.get('identity') not in ('provider-source', 'binary-digest')):
         raise ValueError('Falta identidad y smoke del despliegue')
-    required = {'build', 'sast', 'sca', 'secrets', 'integration', 'performance', 'go-no-go'}
+    required = {'build', 'sast', 'sca', 'secrets', 'go-no-go'}
     if manifest.get('technology') in ('node', 'maven'):
-        required = {'build', 'quality', 'sast', 'sca', 'secrets', 'gate', 'deployment', 'go-no-go'} | ({'e2e'} if manifest['technology'] == 'node' else {'integration', 'performance', 'dast'})
+        required = {'build', 'quality', 'sast', 'sca', 'secrets', 'gate', 'deployment', 'go-no-go'} | ({'e2e'} if manifest['technology'] == 'node' else {'dast'})
     reports = manifest.get('reports', [])
     if not required.issubset({r.get('kind') for r in reports}):
         raise ValueError('Faltan categorias obligatorias')

@@ -5,11 +5,13 @@ con la tecnologia del caller y pasa el manifiesto a bundle.py. No reutiliza repo
 historicos para rellenar categorias ausentes.
 
 Estructura: manifest/, quality/, security/{sast,sca,secrets,dast}/,
-tests/{unit,integration,e2e,performance}/, deployment/ y go-no-go.json.
+tests/{unit,e2e}/, deployment/ y go-no-go.json.
 Las categorias no aplicables se declaran en not_applicable; no reciben reportes ajenos.
 
-Backend exige integracion, performance y DAST. Frontend exige E2E. Ambos exigen
-unitarias, calidad, SAST, SCA, secretos, decision integral y despliegue saludable.
+Backend exige DAST en el flujo normal; integracion y performance se ejecutan solo
+en el workflow QA manual y no forman parte del release de CD. Frontend exige E2E.
+Ambos exigen unitarias, calidad, SAST, SCA, secretos, decision integral y
+despliegue saludable.
 Se conservan todos los XML encontrados y sus rutas de origen. Los estados proceden
 del gate-result.json del mismo SHA, repositorio, run y attempt, no de la existencia
 del archivo. La recoleccion es posterior a los jobs y usa artefactos del run actual.

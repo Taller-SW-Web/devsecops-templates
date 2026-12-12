@@ -48,18 +48,6 @@ on:
       app_boot_args:
         type: string
         default: ''
-      integration_script:
-        type: string
-        default: ''
-      integration_postgres_db:
-        type: string
-        default: integration
-      integration_report_paths:
-        type: string
-        default: target/integration-reports/
-      performance_script:
-        type: string
-        default: ''
       dast_token_script:
         type: string
         default: ''
@@ -190,10 +178,6 @@ jobs:
       app_jar_pattern: ${{ inputs.app_jar_pattern }}
       app_health_path: ${{ inputs.app_health_path }}
       app_boot_args: ${{ inputs.app_boot_args }}
-      integration_script: ${{ inputs.integration_script }}
-      integration_postgres_db: ${{ inputs.integration_postgres_db }}
-      integration_report_paths: ${{ inputs.integration_report_paths }}
-      performance_script: ${{ inputs.performance_script }}
       dast_token_script: ${{ inputs.dast_token_script }}
       dast_preflight_path: ${{ inputs.dast_preflight_path }}
       dast_rules_file: ${{ inputs.dast_rules_file }}
@@ -342,7 +326,7 @@ jobs:
             echo ""
             echo "### 🛡️ Evidencia y artefactos adjuntos"
             echo ""
-            echo "- \`release-evidence-${VERSION}.zip\` — Paquete auditable con reportes verificados de build, SAST, SCA, secretos, integración, performance/DAST o E2E, deploy y \`go-no-go.json\`."
+            echo "- \`release-evidence-${VERSION}.zip\` — Paquete auditable con reportes verificados de build, SAST, SCA, secretos, DAST o E2E, deploy y \`go-no-go.json\`."
             echo "- \`release-manifest.json\` — Manifiesto de procedencia con SHAs, run ID y hashes."
             echo "- \`SHA256SUMS\` — Sumas de verificación SHA-256 de los assets publicados."
             echo "- Artefacto compilado del commit (\`retail-*.jar\` o \`frontend-dist-${VERSION}.tar.gz\`)."

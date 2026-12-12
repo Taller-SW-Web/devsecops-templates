@@ -17,7 +17,7 @@ class BundleTest(unittest.TestCase):
                              deployment=dict(sha='a'*40, id='deploy-1', status='success',
                                              smoke='success', identity='provider-source'))
         self.manifest['reports'] = []
-        for kind in ['build', 'sast', 'sca', 'secrets', 'integration', 'performance', 'go-no-go']:
+        for kind in ['build', 'sast', 'sca', 'secrets', 'go-no-go']:
             (self.root / f'{kind}.json').write_text('{}')
             self.manifest['reports'].append(dict(kind=kind, path=f'{kind}.json',
                 sha='a'*40, repository='grupo/backend', run_id=123, attempt=1, status='success'))
@@ -29,7 +29,7 @@ class BundleTest(unittest.TestCase):
         archive = self.run_bundle()
         with zipfile.ZipFile(archive) as zipped:
             self.assertIsNone(zipped.testzip())
-            self.assertEqual(len(json.loads(zipped.read('manifest/release-manifest.json'))['hashes']), 7)
+            self.assertEqual(len(json.loads(zipped.read('manifest/release-manifest.json'))['hashes']), 5)
         with self.assertRaises(ValueError): self.run_bundle()
 
     def test_identidad_decision_y_semver(self):

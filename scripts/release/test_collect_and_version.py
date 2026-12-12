@@ -42,8 +42,6 @@ class ResolveVersionTest(unittest.TestCase):
 
 class CollectEvidenceTest(unittest.TestCase):
     def complete_security(self, art):
-        (art / 'postgres-reports').mkdir(exist_ok=True)
-        (art / 'postgres-reports/TEST-postgres.xml').write_text('<testsuite tests="1"/>')
         (art / 'supply-chain-1').mkdir(exist_ok=True)
         (art / 'supply-chain-1/summary.json').write_text('{"secrets":"success"}')
         (art / 'supply-chain-1/trivy-sca.json').write_text('{"Results":[]}')
@@ -52,7 +50,7 @@ class CollectEvidenceTest(unittest.TestCase):
         (art / 'dast-zap-1/report_json.json').write_text('{}')
         (art / 'gate-result.json').write_text(json.dumps(dict(decision='GO', sha='a'*40,
             repository='Taller-SW-Web/G4-Retail-backend', run_id=10, run_attempt='1',
-            results={job:'success' for job in ['build_test','sonar_gate','ghas_sast','supply_chain','integration','performance','dast']})))
+            results={job:'success' for job in ['build_test','sonar_gate','ghas_sast','supply_chain','dast']})))
 
     def test_missing_reports_produce_nogo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,10 +69,6 @@ class CollectEvidenceTest(unittest.TestCase):
             (art / 'sonar-quality-gate.json').write_text('{"status":"OK"}', encoding='utf-8')
             (art / 'dependency-check-report.json').write_text('{"dependencies":[]}', encoding='utf-8')
             (art / 'summary.json').write_text('{"secrets":"success"}', encoding='utf-8')
-            (art / 'integration-reports').mkdir(parents=True)
-            (art / 'integration-reports/TEST-int.xml').write_text('<testsuite tests="1"/>', encoding='utf-8')
-            (art / 'target/performance').mkdir(parents=True)
-            (art / 'target/performance/resumen.json').write_text('{"p95":120}', encoding='utf-8')
             (art / 'deploy-meta.json').write_text(json.dumps({'id': 'dep-1', 'status': 'success', 'identity': 'provider-source'}), encoding='utf-8')
             (art / 'health-check.json').write_text(json.dumps({'status': 'success'}), encoding='utf-8')
 
@@ -83,8 +77,9 @@ class CollectEvidenceTest(unittest.TestCase):
             manifest = collect(art, ev, 'v0.1.0', 'a' * 40, 'Taller-SW-Web/G4-Retail-backend', 'main', 10, 1)
             self.assertEqual(manifest['decision'], 'GO')
             self.assertTrue({'build', 'sast', 'dast', 'gate', 'deployment'}.issubset({r['kind'] for r in manifest['reports']}))
+            self.assertFalse({'integration', 'performance'} & {r['kind'] for r in manifest['reports']})
 
-    def test_upload_artifact_flattened_performance_and_e2e_paths(self):
+    def test_upload_artifact_flattened_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             art = Path(tmp) / 'artifacts'
             (art / 'build-coverage-1/target/surefire-reports').mkdir(parents=True)
@@ -94,10 +89,6 @@ class CollectEvidenceTest(unittest.TestCase):
             (art / 'supply-chain-1').mkdir(parents=True)
             (art / 'supply-chain-1/trivy-sca.json').write_text('{"Results":[]}', encoding='utf-8')
             (art / 'supply-chain-1/summary.json').write_text('{"secrets":"success"}', encoding='utf-8')
-            (art / 'integration-reports-1/integration-reports').mkdir(parents=True)
-            (art / 'integration-reports-1/integration-reports/TEST-int.xml').write_text('<testsuite tests="1"/>', encoding='utf-8')
-            (art / 'performance-1').mkdir(parents=True)
-            (art / 'performance-1/resultados.json').write_text('{"p95":120}', encoding='utf-8')
             (art / 'deploy-meta-1').mkdir(parents=True)
             (art / 'deploy-meta-1/deploy-meta.json').write_text(json.dumps({'id': 'dep-1', 'status': 'success', 'identity': 'provider-source'}), encoding='utf-8')
             (art / 'deploy-meta-1/health-check.json').write_text(json.dumps({'status': 'success'}), encoding='utf-8')
@@ -107,6 +98,7 @@ class CollectEvidenceTest(unittest.TestCase):
             manifest = collect(art, ev, 'v0.1.0', 'a' * 40, 'Taller-SW-Web/G4-Retail-backend', 'main', 10, 1)
             self.assertEqual(manifest['decision'], 'GO')
             self.assertTrue({'build', 'sast', 'dast', 'gate', 'deployment'}.issubset({r['kind'] for r in manifest['reports']}))
+            self.assertFalse({'integration', 'performance'} & {r['kind'] for r in manifest['reports']})
 
 
 if __name__ == '__main__':
